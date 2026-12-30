@@ -1,64 +1,74 @@
 <!doctype html>
+<!--
+  TinyASR web demo with a "Save transcript" button.
+  Based on tinyasr by dkaraush / Telegram (https://github.com/dkaraush/tinyasr),
+  licensed under the Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+  Changes made here: the original page and engine are loaded from a fixed upstream
+  version, speech models come from Hugging Face (GitHub as backup), and a button
+  was added that saves the transcript as a .txt file.
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tinyasr on device</title>
-<style>
-:root {
-  --bg: #f6f6f4; --surface: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --faint: #a3a39d; --line: #e4e3df;
-  --accent: #2f6fde; --live: #c23b2b; --hl: #fff1b8;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #151514; --surface: #1e1e1c; --text: #ececea; --muted: #a3a39d; --faint: #6b6b66; --line: #2e2e2b;
-          --accent: #6b9cf0; --live: #e06a5b; --hl: #4a4220; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
-h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; }
-a { color: var(--accent); }
-.sub { color: var(--muted); font-size: 13px; }
-.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 12px; }
-button, select, label.file { max-width: 100%; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
-button, label.file { cursor: pointer; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.on { background: var(--live); border-color: var(--live); color: #fff; }
-button:disabled, select:disabled { opacity: .5; cursor: default; }
-label.file input { display: none; }
-#status { color: var(--muted); font-size: 13px; min-height: 20px; margin: 8px 0; }
-#lid { color: var(--muted); font-size: 12px; margin: -4px 0 8px; font-variant-numeric: tabular-nums; }
-#player { width: 100%; margin: 8px 0; display: none; max-height: 360px; border-radius: 8px; }
-#dl { position: sticky; top: 0; z-index: 5; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
-#out { unicode-bidi: plaintext; text-align: start; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 200px; max-height: 60vh; overflow-y: auto; font-size: 17px; line-height: 1.6; white-space: pre-wrap; }
-.tail { color: var(--muted); }
-.w.click { cursor: pointer; border-radius: 3px; }
-.w.now { background: var(--hl); }
-.empty { color: var(--faint); font-size: 15px; }
-progress { width: 160px; height: 8px; vertical-align: middle; }
-</style>
 </head>
-<body>
-<main>
-  <h1>tinyasr on device</h1>
-  <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.
-    <a href="https://github.com/dkaraush/tinyasr">tinyasr</a></div>
-  <div class="bar">
-    <button id="mic" class="primary" disabled>● Record</button>
-    <select id="model" disabled></select>
-    <select id="lang" disabled></select>
-    <label class="file" id="filebtn">Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
-    <button id="clear" disabled>Clear</button>
-    <button id="save" hidden>Save audio</button>
-    <button id="savetext" hidden>Save transcript</button>
-  </div>
-  <div id="dl" hidden></div>
-  <div id="status">Loading…</div>
-  <div id="lid" hidden></div>
-  <video id="player" controls></video>
-  <div id="out"><span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span></div>
-</main>
-<!-- Note: Full script content is large. This is a placeholder structure. The complete file with Save Transcript is in the local archive. -->
-<p>Full demo script is being prepared. Use the local archive for the complete version for now.</p>
+<body style="font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px;">
+<p id="msg">Loading…</p>
+<script>
+(async () => {
+  const UPSTREAM = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/";
+  const MODELS_HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
+
+  function saveTranscriptAddon() {
+    const out = document.getElementById("out");
+    const btn = document.createElement("button");
+    btn.id = "savetext";
+    btn.textContent = "Save transcript";
+    document.getElementById("save").after(btn);
+
+    const text = () => out.querySelector(".empty") ? "" : out.textContent.trim();
+    const sync = () => { btn.disabled = !text(); };
+    new MutationObserver(sync).observe(out, { childList: true, subtree: true, characterData: true });
+    sync();
+
+    btn.onclick = () => {
+      const t = text();
+      if (!t) return;
+      const d = new Date(), p = n => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([t + "\n"], { type: "text/plain;charset=utf-8" }));
+      a.download = `transcript-${stamp}.txt`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    };
+  }
+
+  try {
+    const r = await fetch(UPSTREAM + "web/index.html");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    let html = await r.text();
+    const patch = (from, to) => {
+      if (!html.includes(from)) throw new Error("unexpected page layout");
+      html = html.replace(from, () => to);
+    };
+    patch('const BASE = "../models/";', `const BASE = "${MODELS_HF}";`);
+    patch('const r = await fetch(name + ".gz");',
+      `let r = await fetch(name + ".gz").catch(() => null);
+  if (!r || !r.ok) r = await fetch("${UPSTREAM}models/" + name.slice(BASE.length) + ".gz");`);
+    patch('const get = f => fetch(f)', `const get = f => fetch("${UPSTREAM}web/" + f)`);
+    patch('</body>', `<script>(${saveTranscriptAddon})();<\/script>\n</body>`);
+    document.open();
+    document.write(html);
+    document.close();
+  } catch (err) {
+    const m = document.getElementById("msg");
+    if (m) m.textContent = "Could not load the app (" + err.message + "). Check your connection and reload the page.";
+  }
+})();
+</script>
 </body>
 </html>
