@@ -1,0 +1,46 @@
+name: Copy TinyASR engine and English model
+on:
+  push:
+    paths: [".github/workflows/vendor.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download files
+        run: |
+          SRC=https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+          mkdir -p engine
+          get() { curl -fsSL --retry 3 -o "$2" "$SRC/$1"; }
+          get LICENSE LICENSE
+          get web/tinyasr.wasm engine/tinyasr.wasm
+          get web/tinyasr-relaxed.wasm engine/tinyasr-relaxed.wasm
+          for f in en-ru-uk.tzf.gz silero_vad.onnx.gz tinypar.tpar.gz; do get "models/$f" "engine/$f"; done
+          python3 - <<'PY'
+          import zlib, struct
+          def png(n, path):
+              rows = bytearray()
+              for y in range(n):
+                  rows.append(0)
+                  for x in range(n):
+                      u, v = (x + .5) / n - .5, (y + .5) / n - .5
+                      d = (u*u + max(abs(v + .06) - .1, 0)**2) ** .5
+                      r = (u*u + (v + .02)**2) ** .5
+                      on = d < .1 or (v > -.02 and .15 < r < .19) or (abs(u) < .02 and .15 < v < .27) or (abs(u) < .11 and .25 < v < .29)
+                      rows += bytes((255, 255, 255) if on else (47, 111, 222))
+              c = lambda t, b: struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b))
+              open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', n, n, 8, 2, 0, 0, 0)) + c(b'IDAT', zlib.compress(bytes(rows))) + c(b'IEND', b''))
+          for n in (192, 512): png(n, f'engine/icon-{n}.png')
+          PY
+      - name: Commit files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LICENSE engine
+          git diff --cached --quiet && exit 0
+          git commit -m "Add TinyASR engine, English model, license and icons"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1
