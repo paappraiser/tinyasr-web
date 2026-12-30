@@ -1,74 +1,342 @@
 <!doctype html>
-<!--
-  TinyASR web demo with a "Save transcript" button.
-  Based on tinyasr by dkaraush / Telegram (https://github.com/dkaraush/tinyasr),
-  licensed under the Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
-  Changes made here: the original page and engine are loaded from a fixed upstream
-  version, speech models come from Hugging Face (GitHub as backup), and a button
-  was added that saves the transcript as a .txt file.
--->
+<!-- Voice Notes. Speech recognition by tinyasr (https://github.com/dkaraush/tinyasr), Apache License 2.0. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tinyasr on device</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice Notes</title>
+<meta name="theme-color" content="#2f6fde">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Voice Notes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="engine/icon-192.png">
+<style>
+:root { --bg:#f6f6f4; --card:#fff; --fg:#1c1c1a; --dim:#6b6b66; --line:#dedcd6; --blue:#2f6fde; --red:#c23b2b; }
+@media (prefers-color-scheme: dark) { :root { --bg:#151514; --card:#1f1f1d; --fg:#ececea; --dim:#a3a39d; --line:#35352f; --blue:#3f7be0; --red:#c9483a; } }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width:680px; margin:0 auto; padding:calc(14px + env(safe-area-inset-top)) 14px calc(30px + env(safe-area-inset-bottom)); }
+header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+h1 { font-size:22px; margin:0; }
+h2 { font-size:18px; margin:26px 0 10px; }
+button, .btn { font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; cursor:pointer; text-align:center; }
+button:disabled { opacity:.45; cursor:default; }
+#rec { display:block; width:100%; padding:22px; font-size:22px; font-weight:600; color:#fff; background:var(--blue); border:0; border-radius:16px; }
+#rec.on { background:var(--red); }
+#status { color:var(--dim); font-size:14px; min-height:22px; margin:8px 2px; }
+progress { width:100%; height:8px; }
+textarea, input[type=search] { width:100%; font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
+textarea { height:38vh; min-height:180px; font-size:18px; line-height:1.5; resize:vertical; display:block; }
+.row { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:10px; }
+.row > * { padding:12px 6px; }
+#saved { color:var(--dim); font-size:13px; margin:6px 2px 0; min-height:19px; }
+.note { display:flex; gap:8px; margin-top:8px; }
+.note .open { flex:1; min-width:0; text-align:left; }
+.note .open.cur { border-color:var(--blue); }
+.note b, .note small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.note b { font-weight:500; }
+small, footer { color:var(--dim); font-size:13px; }
+#hint { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:12px; font-size:14px; }
+#hint button { float:right; padding:2px 8px; margin-left:8px; }
+footer { margin-top:28px; }
+a { color:var(--blue); }
+</style>
 </head>
-<body style="font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px;">
-<p id="msg">Loading…</p>
+<body>
+<main>
+<header><h1>Voice Notes</h1><button id="install" hidden>Install app</button></header>
+<div id="hint" hidden><button id="hintx" aria-label="Dismiss">✕</button>To add this to your home screen, tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
+<button id="rec" disabled>● Record</button>
+<div id="status" role="status">Starting…</div>
+<progress id="bar" max="1" hidden></progress>
+<textarea id="text" placeholder="Tap Record and start talking. You can edit your note here."></textarea>
+<div id="saved"></div>
+<div class="row">
+  <button id="copy">Copy</button>
+  <button id="save">Save .txt</button>
+  <button id="new">New note</button>
+</div>
+<div class="row" style="grid-template-columns:1fr"><label class="btn" id="pick">Transcribe an audio file<input type="file" id="file" accept="audio/*,video/*" hidden></label></div>
+<h2>Past notes</h2>
+<input type="search" id="q" placeholder="Search notes">
+<div id="list"></div>
+<footer>Your voice and notes stay on this device. Save important notes as files, because clearing browser data erases them.<br>
+Speech recognition by <a href="https://github.com/dkaraush/tinyasr">tinyasr</a> (<a href="https://www.apache.org/licenses/LICENSE-2.0">Apache 2.0</a>).</footer>
+</main>
 <script>
-(async () => {
-  const UPSTREAM = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/";
-  const MODELS_HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
+"use strict";
+function engine() {
+  let x, M, S = 0, L;
+  const bytes = () => new Uint8Array(x.memory.buffer);
+  const put = b => { const p = x.tinyasr_alloc(b.length); bytes().set(b, p); return [p, b.length]; };
+  const drop = ([p, n]) => x.tinyasr_dealloc(p, n);
+  const read = p => { if (!p) return ""; const b = bytes(); let e = p; while (b[e]) e++; return new TextDecoder().decode(b.slice(p, e)); };
+  const call = f => { const e = x.tinyasr_alloc(512); bytes()[e] = 0; const r = f(e, 512), msg = read(e); x.tinyasr_dealloc(e, 512); if (!r) throw new Error(msg || "engine error"); return r; };
+  const pcm = (a, f) => { const p = x.tinyasr_alloc(a.length * 4); new Float32Array(x.memory.buffer, p, a.length).set(a); try { return f(p, a.length); } finally { x.tinyasr_dealloc(p, a.length * 4); } };
+  const events = p => postMessage({ t: "ev", ev: JSON.parse(read(p) || "[]") });
+  onmessage = ({ data: m }) => {
+    try {
+      if (m.t === "init") {
+        x = new WebAssembly.Instance(new WebAssembly.Module(m.wasm), { env: { now: () => performance.now() / 1000 } }).exports;
+        const a = put(new Uint8Array(m.model)), v = put(new Uint8Array(m.vad));
+        M = call((e, n) => x.tinyasr_load(a[0], a[1], v[0], v[1], e, n));
+        drop(a); drop(v);
+        if (m.para) { const p = put(new Uint8Array(m.para)); try { call((e, n) => x.tinyasr_set_para(M, p[0], p[1], e, n)); } catch {} drop(p); }
+        L = put(new TextEncoder().encode("en\0"))[0];
+        postMessage({ t: "ready" });
+      } else if (m.t === "start") {
+        S = call((e, n) => x.tinyasr_session_new(M, L, x.tinyasr_clock(), 1, 0, e, n));
+      } else if (m.t === "audio") {
+        if (S) events(pcm(m.a, (p, n) => x.tinyasr_session_push(S, p, n)));
+      } else if (m.t === "stop") {
+        if (S) { events(x.tinyasr_session_finish(S)); x.tinyasr_session_free(S); S = 0; }
+        postMessage({ t: "done" });
+      } else if (m.t === "file") {
+        const f = call((e, n) => x.tinyasr_file_new(M, L, 1, e, n)), secs = m.a.length / 16000;
+        const drain = () => { for (let r; (r = x.tinyasr_file_next(f));) { postMessage({ t: "ev", ev: [{ type: "commit", words: JSON.parse(read(r)) }] }); postMessage({ t: "prog", v: x.tinyasr_file_position(f) / secs }); } };
+        for (let i = 0; i < m.a.length; i += 80000) { pcm(m.a.subarray(i, i + 80000), (p, n) => x.tinyasr_file_push(f, p, n)); drain(); }
+        x.tinyasr_file_finish(f); drain(); x.tinyasr_file_free(f);
+        postMessage({ t: "done" });
+      }
+    } catch (err) { postMessage({ t: "err", msg: String(err.message || err) }); }
+  };
+}
 
-  function saveTranscriptAddon() {
-    const out = document.getElementById("out");
-    const btn = document.createElement("button");
-    btn.id = "savetext";
-    btn.textContent = "Save transcript";
-    document.getElementById("save").after(btn);
+const $ = id => document.getElementById(id);
+const ta = $("text"), KEY = "voicenotes.v1";
+const say = s => $("status").textContent = s;
+const bar = v => { $("bar").hidden = v == null; if (v != null) $("bar").value = v; };
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } } };
 
-    const text = () => out.querySelector(".empty") ? "" : out.textContent.trim();
-    const sync = () => { btn.disabled = !text(); };
-    new MutationObserver(sync).observe(out, { childList: true, subtree: true, characterData: true });
-    sync();
+// ---------- notes ----------
+let db = { cur: null, notes: [] };
+try { const d = JSON.parse(store.get(KEY)); if (d && Array.isArray(d.notes)) db = d; } catch {}
+const find = id => db.notes.find(n => n.id === id);
+let listTimer;
 
-    btn.onclick = () => {
-      const t = text();
-      if (!t) return;
-      const d = new Date(), p = n => String(n).padStart(2, "0");
-      const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([t + "\n"], { type: "text/plain;charset=utf-8" }));
-      a.download = `transcript-${stamp}.txt`;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    };
+function persist() {
+  const t = ta.value;
+  let n = find(db.cur);
+  if (!t.trim()) { if (n) db.notes = db.notes.filter(o => o !== n); db.cur = null; }
+  else if (!n) { n = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: t, at: Date.now() }; db.notes.push(n); db.cur = n.id; }
+  else if (n.text !== t) { n.text = t; n.at = Date.now(); }
+  const ok = store.set(KEY, JSON.stringify(db));
+  $("saved").textContent = !ok ? "Couldn't auto-save here. Use Copy or Save .txt." : t.trim() ? "Saved on this device" : "";
+  buttons();
+  clearTimeout(listTimer); listTimer = setTimeout(render, 400);
+}
+function render() {
+  const q = $("q").value.trim().toLowerCase(), list = $("list");
+  list.textContent = "";
+  const shown = db.notes.filter(n => n.text.toLowerCase().includes(q)).sort((a, b) => b.at - a.at);
+  if (!shown.length) { const s = document.createElement("small"); s.textContent = q ? "No matching notes." : "Your notes will show up here."; list.append(s); }
+  for (const n of shown) {
+    const row = document.createElement("div"), o = document.createElement("button"), d = document.createElement("button");
+    const b = document.createElement("b"), s = document.createElement("small");
+    row.className = "note"; o.className = "open" + (n.id === db.cur ? " cur" : "");
+    b.textContent = n.text.trim().slice(0, 120); s.textContent = new Date(n.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    o.append(b, s); d.textContent = "Delete";
+    o.disabled = d.disabled = state !== "idle";
+    o.onclick = () => pick(n.id);
+    d.onclick = () => { if (!confirm("Delete this note?")) return; db.notes = db.notes.filter(z => z.id !== n.id); if (db.cur === n.id) { db.cur = null; ta.value = ""; } persist(); render(); };
+    row.append(o, d); list.append(row);
   }
+}
+function pick(id) { db.cur = id; ta.value = find(id)?.text || ""; persist(); render(); scrollTo(0, 0); }
+ta.oninput = persist;
+$("q").oninput = render;
+$("new").onclick = () => { pick(null); if (ready) say("New note. Tap Record when you're ready."); };
+addEventListener("storage", e => { if (e.key === KEY && state === "idle") { try { db = JSON.parse(e.newValue); ta.value = find(db.cur)?.text || ""; buttons(); render(); } catch {} } });
 
+// ---------- copy & save ----------
+const flash = (b, s) => { const old = b.dataset.l || (b.dataset.l = b.textContent); b.textContent = s; setTimeout(() => b.textContent = old, 1500); };
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(ta.value); flash($("copy"), "Copied!"); }
+  catch { ta.select(); ta.setSelectionRange(0, ta.value.length); flash($("copy"), document.execCommand("copy") ? "Copied!" : "Failed"); ta.blur(); }
+};
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+$("save").onclick = async () => {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const name = `note-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.txt`;
+  const blob = new Blob([ta.value.trim() + "\n"], { type: "text/plain;charset=utf-8" });
+  if (ios && standalone && navigator.canShare) {
+    const f = new File([blob], name, { type: "text/plain" });
+    if (navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch {} return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+
+// ---------- state ----------
+let worker, ready = false, failed = false, state = "idle", mic = null, lock = null, base = "", done = [], live = [];
+function buttons() {
+  const idle = state === "idle", has = !!ta.value.trim();
+  $("copy").disabled = $("save").disabled = !has;
+  $("new").disabled = !idle || !has;
+  $("rec").disabled = !(failed || (ready && (idle || state === "rec")));
+  $("rec").textContent = failed ? "Try again" : state === "rec" ? "■ Stop" : idle ? "● Record" : "Please wait…";
+  $("rec").classList.toggle("on", state === "rec");
+  $("file").disabled = !ready || !idle;
+  $("pick").style.opacity = $("file").disabled ? .45 : 1;
+  ta.readOnly = !idle;
+}
+function set(s) { state = s; buttons(); render(); if (s === "idle") sleep(); else awake(); }
+async function awake() {
+  if (lock || !navigator.wakeLock || document.hidden) return;
+  try { const l = await navigator.wakeLock.request("screen"); if (state === "idle" || lock) return l.release(); lock = l; l.addEventListener("release", () => { if (lock === l) lock = null; }); } catch {}
+}
+function sleep() { if (lock) { lock.release().catch(() => {}); lock = null; } }
+document.addEventListener("visibilitychange", () => { if (document.hidden) persist(); else if (state !== "idle") awake(); });
+addEventListener("pagehide", persist);
+
+// ---------- loading ----------
+const GH = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/";
+const HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
+let cache = null, cacheOk = true;
+async function load(name, progress) {
+  const key = new URL("engine/" + name, location.href).href;
+  const hit = cache && await cache.match(key).catch(() => null);
+  if (hit) return hit.arrayBuffer();
+  const urls = name.endsWith(".wasm") ? [GH + "web/" + name] : [HF + name, GH + "models/" + name];
+  if (location.protocol.startsWith("http")) urls.unshift(key);
+  for (const u of urls) {
+    try {
+      const r = await fetch(u);
+      if (!r.ok || (r.headers.get("content-type") || "").includes("text/html")) continue;
+      let buf;
+      if (progress && r.body) {
+        const total = +r.headers.get("content-length") || 33.4e6, rd = r.body.getReader(), parts = [];
+        let got = 0;
+        for (;;) { const { done: end, value } = await rd.read(); if (end) break; parts.push(value); got += value.length; progress(Math.min(got / total, 1)); }
+        buf = await new Blob(parts).arrayBuffer();
+      } else buf = await r.arrayBuffer();
+      if (cache) await cache.put(key, new Response(buf)).catch(() => cacheOk = false);
+      return buf;
+    } catch {}
+  }
+  throw new Error("couldn't download the speech files. Check your internet connection");
+}
+async function unzip(buf) {
+  const b = new Uint8Array(buf, 0, 2);
+  return b[0] === 0x1f && b[1] === 0x8b ? new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer() : buf;
+}
+async function boot() {
+  failed = false; buttons(); say("Getting ready…");
   try {
-    const r = await fetch(UPSTREAM + "web/index.html");
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    let html = await r.text();
-    const patch = (from, to) => {
-      if (!html.includes(from)) throw new Error("unexpected page layout");
-      html = html.replace(from, () => to);
-    };
-    patch('const BASE = "../models/";', `const BASE = "${MODELS_HF}";`);
-    patch('const r = await fetch(name + ".gz");',
-      `let r = await fetch(name + ".gz").catch(() => null);
-  if (!r || !r.ok) r = await fetch("${UPSTREAM}models/" + name.slice(BASE.length) + ".gz");`);
-    patch('const get = f => fetch(f)', `const get = f => fetch("${UPSTREAM}web/" + f)`);
-    patch('</body>', `<script>(${saveTranscriptAddon})();<\/script>\n</body>`);
-    document.open();
-    document.write(html);
-    document.close();
-  } catch (err) {
-    const m = document.getElementById("msg");
-    if (m) m.textContent = "Could not load the app (" + err.message + "). Check your connection and reload the page.";
+    try { cache = await caches.open("voicenotes-engine-v1"); } catch { cache = null; cacheOk = false; }
+    if (standalone) navigator.storage?.persist?.().catch(() => {});
+    let wasm = await load("tinyasr-relaxed.wasm").catch(() => null);
+    if (!wasm || !WebAssembly.validate(wasm)) wasm = await load("tinyasr.wasm");
+    const vad = await unzip(await load("silero_vad.onnx.gz"));
+    const para = await load("tinypar.tpar.gz").then(unzip).catch(() => null);
+    const model = await unzip(await load("en-ru-uk.tzf.gz", v => { bar(v); say(`One-time download of the English speech model… ${Math.round(v * 100)}%`); }));
+    bar(null); say("Getting ready…");
+    worker?.terminate();
+    worker = new Worker(URL.createObjectURL(new Blob(["(" + engine + ")()"], { type: "text/javascript" })));
+    worker.onmessage = onEngine;
+    worker.onerror = e => onEngine({ data: { t: "err", msg: e.message || "engine stopped" } });
+    worker.postMessage({ t: "init", wasm, vad, para, model }, [wasm, vad, model].concat(para ? [para] : []));
+  } catch (err) { fail(err.message); }
+}
+function fail(msg) { bar(null); failed = true; ready = false; say("Couldn't start: " + msg + ". Your notes still work."); buttons(); }
+
+// ---------- recognition ----------
+const join = ws => ws.reduce((s, w, i) => s + (i && !w.join && !/^\s/.test(w.text) && !/\s$/.test(s) ? " " : "") + w.text, "");
+function begin() { const t = ta.value.replace(/\s+$/, ""); base = t ? t + "\n\n" : ""; done = []; live = []; }
+function show() {
+  const t = join(done.concat(live)).trim();
+  ta.value = t ? base + t : base.trimEnd();
+  ta.scrollTop = ta.scrollHeight;
+  persist();
+}
+function onEngine({ data: m }) {
+  if (m.t === "ready") { ready = true; buttons(); say(cacheOk && navigator.serviceWorker ? "Ready. Works offline on this device." : "Ready."); }
+  else if (m.t === "ev") {
+    for (const e of m.ev) {
+      if (e.type === "commit") { done.push(...e.words); live = []; }
+      else if (e.type === "replace") { done = e.words.slice(); live = []; }
+      else if (e.type === "partial") live = (e.open || []).concat(e.tail || []);
+    }
+    if (m.ev.some(e => e.type !== "eou")) show();
   }
-})();
+  else if (m.t === "prog") { bar(m.v); say(`Transcribing… ${Math.round(m.v * 100)}%`); }
+  else if (m.t === "done") { live = []; show(); bar(null); set("idle"); say("Done. You can edit the text or record more."); }
+  else if (m.t === "err") { if (!ready) return fail(m.msg); closeMic(); bar(null); set("idle"); say("Something went wrong: " + m.msg); }
+}
+
+function resampler(rate, out) {
+  const k = rate / 16000; let t = 0, sum = 0, n = 0, o = [];
+  return c => {
+    for (const v of c) {
+      sum += v; n++; t++;
+      if (t >= k) { const a = sum / n; while (t >= k) { o.push(a); t -= k; } sum = n = 0; }
+    }
+    if (o.length >= 1600) { out(Float32Array.from(o)); o = []; }
+  };
+}
+const WORKLET = resampler + `;registerProcessor("r", class extends AudioWorkletProcessor {
+  constructor() { super(); this.f = resampler(sampleRate, a => this.port.postMessage(a)); }
+  process(i) { if (i[0][0]) this.f(i[0][0]); return true; }
+});`;
+async function record() {
+  set("wait"); say("Starting microphone…");
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume().catch(() => {});
+  mic = { ctx };
+  try {
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    const send = a => { if (state === "rec") worker.postMessage({ t: "audio", a }, [a.buffer]); };
+    let node;
+    try {
+      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+      node = new AudioWorkletNode(ctx, "r"); node.port.onmessage = e => send(e.data);
+    } catch {
+      const f = resampler(ctx.sampleRate, send);
+      node = ctx.createScriptProcessor(4096, 1, 1); node.onaudioprocess = e => f(e.inputBuffer.getChannelData(0));
+    }
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    ctx.createMediaStreamSource(mic.stream).connect(node); node.connect(mute); mute.connect(ctx.destination);
+    await Promise.race([ctx.resume(), new Promise(ok => setTimeout(ok, 1500))]);
+    mic.stream.getAudioTracks()[0].onended = () => { if (state === "rec") stop(); };
+    begin(); worker.postMessage({ t: "start" });
+    set("rec"); say("Listening…");
+  } catch (err) { closeMic(); set("idle"); say("Microphone unavailable: " + err.message + ". Check that this app is allowed to use it."); }
+}
+function closeMic() { if (!mic) return; mic.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); mic.ctx.close().catch(() => {}); mic = null; }
+function stop() { closeMic(); set("wait"); say("Finishing…"); worker.postMessage({ t: "stop" }); }
+$("rec").onclick = () => failed ? boot() : state === "rec" ? stop() : state === "idle" && record();
+
+$("file").onchange = async () => {
+  const f = $("file").files[0]; $("file").value = "";
+  if (!f || !ready || state !== "idle") return;
+  set("wait"); say("Opening " + f.name + "…");
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const dec = await ctx.decodeAudioData(await f.arrayBuffer()).finally(() => ctx.close());
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000), src = off.createBufferSource();
+    src.buffer = dec; src.connect(off.destination); src.start();
+    const a = (await off.startRendering()).getChannelData(0).slice();
+    begin(); say("Transcribing…"); bar(0);
+    worker.postMessage({ t: "file", a }, [a.buffer]);
+  } catch { set("idle"); say("Couldn't read that audio file."); }
+};
+
+// ---------- install ----------
+let prompt_;
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); prompt_ = e; $("install").hidden = false; });
+$("install").onclick = async () => { $("install").hidden = true; await prompt_?.prompt(); prompt_ = null; };
+if (ios && !standalone && !store.get(KEY + ".hint")) $("hint").hidden = false;
+$("hintx").onclick = () => { $("hint").hidden = true; store.set(KEY + ".hint", "1"); };
+if (navigator.serviceWorker && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+ta.value = find(db.cur)?.text || "";
+persist(); render(); boot();
 </script>
 </body>
 </html>

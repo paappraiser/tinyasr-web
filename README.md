@@ -1,17 +1,29 @@
-# TinyASR Web (with Save transcript)
+# Voice Notes
 
-Speech-to-text that runs in your browser. Your audio stays on your device.
+A simple English voice-to-text notes app. Your voice and notes stay on your device.
 
 **Open the app:** https://paappraiser.github.io/tinyasr-web/
 
-## How to use
-1. Click **Record** and talk, or choose **Transcribe a file**.
-2. Click **Save transcript** to download the text as a `.txt` file.
+## Features
+- One big Record button, set to English
+- Notes save automatically on your device
+- Edit the text right in the box
+- Copy with one tap, or save as a `.txt` file
+- Searchable list of past notes
+- Transcribe an existing audio file
+- Keeps the screen awake while recording
+- Works offline after the first visit (about 36 MB one-time download)
 
-## How it works
-`index.html` loads a fixed version of the original TinyASR page and engine from GitHub and adds the Save transcript button. Speech models (about 30-40 MB each) download from Hugging Face when first needed, with GitHub as a backup. An internet connection is needed to open the page.
+## Put it on your home screen
+- **iPhone:** open in Safari, tap Share, then Add to Home Screen.
+- **Android:** open in Chrome and tap Install app, or use the browser menu.
+
+## Files
+- `index.html`: the app
+- `sw.js`, `manifest.webmanifest`, `icon.svg`: offline support and home screen install
+- `engine/`: the speech engine and English model, copied in by `.github/workflows/vendor.yml`. If they are missing, the app downloads them from the official TinyASR sources.
 
 ## Credits and license
-Built on [tinyasr](https://github.com/dkaraush/tinyasr) by dkaraush / Telegram, used under the [Apache License 2.0](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/LICENSE). Changes: a Save transcript button, remote loading of the engine and models, and a modified service worker.
+Speech recognition uses unmodified engine and model files from [tinyasr](https://github.com/dkaraush/tinyasr) by dkaraush / Telegram, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
-The models were mainly trained on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, CC BY 3.0). Speech detection uses [Silero VAD](https://github.com/snakers4/silero-vad) (MIT). [kotib.ai](https://kotib.ai/) collaborated on the Uzbek model.
+The models were mainly trained on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, CC BY 3.0). Speech detection uses [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
