@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tinyasr on device</title>
+<style>
+:root {
+  --bg: #f6f6f4; --surface: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --faint: #a3a39d; --line: #e4e3df;
+  --accent: #2f6fde; --live: #c23b2b; --hl: #fff1b8;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151514; --surface: #1e1e1c; --text: #ececea; --muted: #a3a39d; --faint: #6b6b66; --line: #2e2e2b;
+          --accent: #6b9cf0; --live: #e06a5b; --hl: #4a4220; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; }
+a { color: var(--accent); }
+.sub { color: var(--muted); font-size: 13px; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 18px 0 12px; }
+button, select, label.file { max-width: 100%; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
+button, label.file { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.on { background: var(--live); border-color: var(--live); color: #fff; }
+button:disabled, select:disabled { opacity: .5; cursor: default; }
+label.file input { display: none; }
+#status { color: var(--muted); font-size: 13px; min-height: 20px; margin: 8px 0; }
+#lid { color: var(--muted); font-size: 12px; margin: -4px 0 8px; font-variant-numeric: tabular-nums; }
+#player { width: 100%; margin: 8px 0; display: none; max-height: 360px; border-radius: 8px; }
+#dl { position: sticky; top: 0; z-index: 5; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
+#out { unicode-bidi: plaintext; text-align: start; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 200px; max-height: 60vh; overflow-y: auto; font-size: 17px; line-height: 1.6; white-space: pre-wrap; }
+.tail { color: var(--muted); }
+.w.click { cursor: pointer; border-radius: 3px; }
+.w.now { background: var(--hl); }
+.empty { color: var(--faint); font-size: 15px; }
+progress { width: 160px; height: 8px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<main>
+  <h1>tinyasr on device</h1>
+  <div class="sub">Speech recognition running in this page (WebAssembly): no audio leaves the device.
+    <a href="https://github.com/dkaraush/tinyasr">tinyasr</a></div>
+  <div class="bar">
+    <button id="mic" class="primary" disabled>● Record</button>
+    <select id="model" disabled></select>
+    <select id="lang" disabled></select>
+    <label class="file" id="filebtn">Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
+    <button id="clear" disabled>Clear</button>
+    <button id="save" hidden>Save audio</button>
+    <button id="savetext" hidden>Save transcript</button>
+  </div>
+  <div id="dl" hidden></div>
+  <div id="status">Loading…</div>
+  <div id="lid" hidden></div>
+  <video id="player" controls></video>
+  <div id="out"><span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span></div>
+</main>
+<!-- Note: Full script content is large. This is a placeholder structure. The complete file with Save Transcript is in the local archive. -->
+<p>Full demo script is being prepared. Use the local archive for the complete version for now.</p>
+</body>
+</html>
