@@ -27,6 +27,12 @@ button:disabled { opacity:.45; cursor:default; }
 #rec { display:block; width:100%; padding:22px; font-size:22px; font-weight:600; color:#fff; background:var(--blue); border:0; border-radius:16px; }
 #rec.on { background:var(--red); }
 #status { color:var(--dim); font-size:14px; min-height:22px; margin:8px 2px; }
+#meter { margin: 0 2px 10px; }
+#meterbar { height: 14px; border-radius: 7px; background: var(--line); overflow: hidden; }
+#meterfill { height: 100%; width: 2%; background: #2f9e44; }
+#meter.low #meterfill { background: #c9a227; }
+#meter.hot #meterfill { background: var(--red); }
+#meterlabel { display: block; color: var(--dim); font-size: 13px; margin-top: 4px; }
 progress { width:100%; height:8px; }
 textarea, input[type=search] { width:100%; font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
 textarea { height:38vh; min-height:180px; font-size:18px; line-height:1.5; resize:vertical; display:block; }
@@ -51,6 +57,7 @@ a { color:var(--blue); }
 <div id="hint" hidden><button id="hintx" aria-label="Dismiss">✕</button>To add this to your home screen, tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
 <button id="rec" disabled>● Record</button>
 <div id="status" role="status">Starting…</div>
+<div id="meter" hidden><div id="meterbar"><div id="meterfill"></div></div><span id="meterlabel">Listening for a voice…</span></div>
 <progress id="bar" max="1" hidden></progress>
 <textarea id="text" placeholder="Tap Record and start talking. You can edit your note here."></textarea>
 <div id="saved"></div>
@@ -186,7 +193,7 @@ function buttons() {
   $("pick").style.opacity = $("file").disabled ? .45 : 1;
   ta.readOnly = !idle;
 }
-function set(s) { state = s; buttons(); render(); if (s === "idle") sleep(); else awake(); }
+function set(s) { state = s; buttons(); render(); const meter = $("meter"); if (meter) meter.hidden = s !== "rec"; if (s === "idle") sleep(); else awake(); }
 async function awake() {
   if (lock || !navigator.wakeLock || document.hidden) return;
   try { const l = await navigator.wakeLock.request("screen"); if (state === "idle" || lock) return l.release(); lock = l; l.addEventListener("release", () => { if (lock === l) lock = null; }); } catch {}
@@ -270,122 +277,38 @@ function onEngine({ data: m }) {
   else if (m.t === "err") { if (!ready) return fail(m.msg); closeMic(); bar(null); set("idle"); say("Something went wrong: " + m.msg); }
 }
 
-function fft(re, im, inv) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      let t = re[i]; re[i] = re[j]; re[j] = t;
-      t = im[i]; im[i] = im[j]; im[j] = t;
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (inv ? 2 : -2) * Math.PI / len;
-    const wre = Math.cos(ang), wim = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let ur = 1, ui = 0;
-      for (let j = 0; j < len / 2; j++) {
-        const a = i + j, b = a + len / 2;
-        const vr = re[b] * ur - im[b] * ui, vi = re[b] * ui + im[b] * ur;
-        re[b] = re[a] - vr; im[b] = im[a] - vi;
-        re[a] += vr; im[a] += vi;
-        const nr = ur * wre - ui * wim; ui = ur * wim + ui * wre; ur = nr;
-      }
-    }
-  }
-  if (inv) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
-}
 
-function filterAudio(samples) {
-  const clean = makeCleaner(!!window.roomNoise?.(), !!window.roomFar?.());
-  if (!clean.delay) return samples;
-  const parts = [];
-  for (let i = 0; i < samples.length; i += 16000) parts.push(clean.push(samples.subarray(i, Math.min(samples.length, i + 16000))));
-  parts.push(clean.push(new Float32Array(clean.delay)));
-  const all = cat(parts);
-  return all.slice(clean.delay, clean.delay + samples.length);
-}
-function makeCleaner(cut, far) {
-  if (!cut && !far) return { delay: 0, push(a) { return a; } };
-  const N = 512, H = 256, DELAY = N - 1;
-  const hann = new Float32Array(N);
-  for (let i = 0; i < N; i++) hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / N));
-  const noise = new Float32Array(N / 2 + 1);
-  const prevG = new Float32Array(N / 2 + 1).fill(1);
-  const re = new Float32Array(N), im = new Float32Array(N);
-  let pending = new Float32Array(0);
-  let outBuf = new Float32Array(DELAY);
-  let noiseRms = 0.02, env = 1, primed = 0;
-  const w0 = 2 * Math.PI * 110 / 16000, cos = Math.cos(w0), sin = Math.sin(w0), alpha = sin / (2 * 0.707);
-  const a0 = 1 + alpha, B0 = ((1 + cos) / 2) / a0, B1 = -(1 + cos) / a0, B2 = ((1 + cos) / 2) / a0, A1 = (-2 * cos) / a0, A2 = (1 - alpha) / a0;
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-  const hp = x => { const y = B0 * x + B1 * x1 + B2 * x2 - A1 * y1 - A2 * y2; x2 = x1; x1 = x; y2 = y1; y1 = y; return y; };
-  const tail = new Float32Array(N);
-  function takeHop() {
-    const frame = pending.subarray(0, N);
-    pending = pending.slice(H);
-    for (let i = 0; i < N; i++) { re[i] = frame[i] * hann[i]; im[i] = 0; }
-    let e = 0; for (let i = 0; i < N; i++) e += frame[i] * frame[i];
-    const rms = Math.sqrt(e / N);
-    fft(re, im, false);
-    const bins = N / 2;
-    const mag = new Float32Array(bins + 1);
-    for (let k = 0; k <= bins; k++) mag[k] = Math.hypot(re[k], im[k]);
-    if (primed < 6) {
-      const a = primed === 0 ? 0 : 0.55;
-      for (let k = 0; k <= bins; k++) noise[k] = noise[k] * a + mag[k] * (1 - a);
-      noiseRms = primed === 0 ? rms : noiseRms * a + rms * (1 - a);
-      primed++;
-    } else {
-      for (let k = 0; k <= bins; k++) noise[k] = mag[k] < noise[k] ? noise[k] * 0.75 + mag[k] * 0.25 : noise[k] * 0.985 + mag[k] * 0.015;
-      noiseRms = rms < noiseRms * 1.5 ? noiseRms * 0.85 + rms * 0.15 : noiseRms * 0.995 + rms * 0.005;
-    }
-    /* modes fixed for this recording */
-    for (let k = 0; k <= bins; k++) {
-      const gain = cut ? Math.max(0.15, 1 - 1.15 * noise[k] / Math.max(mag[k], 1e-8)) : 1;
-      prevG[k] = prevG[k] * 0.6 + gain * 0.4;
-    }
-    for (let k = 1; k < bins; k++) prevG[k] = prevG[k - 1] * 0.18 + prevG[k] * 0.64 + prevG[k + 1] * 0.18;
-    for (let k = 0; k <= bins; k++) { re[k] *= prevG[k]; im[k] *= prevG[k]; }
-    for (let k = 1; k < bins; k++) { re[N - k] = re[k]; im[N - k] = -im[k]; }
-    fft(re, im, true);
-    const hopS = new Float32Array(H);
-    let he = 0;
-    for (let i = 0; i < H; i++) { const y = re[i] * hann[i] + tail[i]; hopS[i] = y; he += y * y; }
-    for (let i = 0; i < N - H; i++) tail[i] = tail[i + H] + re[i + H] * hann[i + H];
-    for (let i = N - H; i < N; i++) tail[i] = 0;
-    const hopRms = Math.sqrt(he / H);
-    let target = 1;
-    if (far && hopRms > Math.max(noiseRms, 1e-4) * 1.8) target = Math.min(8, 0.1 / Math.max(hopRms, 1e-4));
-    env += (target - env) * 0.4;
-    const use = far ? env : 1;
-    if (use !== 1) for (let i = 0; i < H; i++) hopS[i] = Math.max(-0.98, Math.min(0.98, hopS[i] * use));
-    return hopS;
+let meterLevel = 0, quietSince = 0;
+function showLevel(samples) {
+  const meter = $("meter");
+  if (!meter) return;
+  let peak = 0, e = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i], ax = x < 0 ? -x : x;
+    if (ax > peak) peak = ax;
+    e += x * x;
   }
-  function pull(n) {
-    if (outBuf.length < n) {
-      const o = new Float32Array(n); o.set(outBuf); outBuf = new Float32Array(0); return o;
-    }
-    const o = outBuf.slice(0, n); outBuf = outBuf.slice(n); return o;
-  }
-  return {
-    delay: DELAY,
-    push(a) {
-      const src = new Float32Array(a.length);
-      for (let i = 0; i < a.length; i++) src[i] = hp(a[i]);
-      pending = concat(pending, src);
-      const pieces = [];
-      while (pending.length >= N) pieces.push(takeHop());
-      if (pieces.length) outBuf = concat(outBuf, cat(pieces));
-      return pull(a.length);
-    }
-  };
+  const rms = Math.sqrt(e / samples.length);
+  const target = Math.min(1, Math.log10(1 + rms * 50) / 1.2);
+  meterLevel = target > meterLevel ? meterLevel * 0.35 + target * 0.65 : meterLevel * 0.82 + target * 0.18;
+  $("meterfill").style.width = Math.round(Math.max(meterLevel, 0.02) * 100) + "%";
+  let label = "Level is good", cls = "";
+  if (peak > 0.98) { label = "Too loud"; cls = "hot"; quietSince = 0; }
+  else if (rms < 0.012) {
+    if (!quietSince) quietSince = performance.now();
+    if (performance.now() - quietSince > 1200) { label = "Too quiet. Move the phone closer."; cls = "low"; }
+  } else quietSince = 0;
+  meter.className = cls;
+  $("meterlabel").textContent = label;
 }
-function concat(a, b) { const o = new Float32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
-function cat(ps) { let n = 0; for (const p of ps) n += p.length; const o = new Float32Array(n); let i = 0; for (const p of ps) { o.set(p, i); i += p.length; } return o; }
-
+function resetLevel() {
+  meterLevel = 0; quietSince = 0;
+  const meter = $("meter");
+  if (!meter) return;
+  meter.className = "";
+  $("meterfill").style.width = "2%";
+  $("meterlabel").textContent = "Listening for a voice…";
+}
 
 function resampler(rate, out) {
   const k = rate / 16000; let t = 0, sum = 0, n = 0, o = [];
@@ -407,13 +330,9 @@ async function record() {
   ctx.resume().catch(() => {});
   mic = { ctx };
   try {
-    const cut = !!window.roomNoise?.(), far = !!window.roomFar?.();
-    const audio = { channelCount: 1, echoCancellation: cut && !far, noiseSuppression: cut && !far, autoGainControl: true };
-    if (cut || far) { audio.googAutoGainControl = true; audio.googHighpassFilter = true; }
-    if (cut && !far) { audio.googNoiseSuppression = true; audio.googEchoCancellation = true; }
-    mic.stream = await navigator.mediaDevices.getUserMedia({ audio });
-    const clean = makeCleaner(cut, far);
-    const send = a => { if (state === "rec") route(clean.push(a)); };
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    resetLevel();
+    const send = a => { if (state === "rec") { showLevel(a); route(a); } };
     let node;
     try {
       await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
@@ -427,7 +346,7 @@ async function record() {
     await Promise.race([ctx.resume(), new Promise(ok => setTimeout(ok, 1500))]);
     mic.stream.getAudioTracks()[0].onended = () => { if (state === "rec") stop(); };
     beginRec();
-    set("rec"); say("Listening…" + (window.roomTag?.() || ""));
+    set("rec"); say("Listening…");
   } catch (err) { closeMic(); set("idle"); say("Microphone unavailable: " + err.message + ". Check that this app is allowed to use it."); }
 }
 function closeMic() { if (!mic) return; mic.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); mic.ctx.close().catch(() => {}); mic = null; }
@@ -446,7 +365,7 @@ $("file").onchange = async () => {
     const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(dec.duration * 16000)), 16000), src = off.createBufferSource();
     src.buffer = dec; src.connect(off.destination); src.start();
     const raw = (await off.startRendering()).getChannelData(0).slice();
-    const a = filterAudio(raw);
+    const a = raw;
     begin(); say("Transcribing…"); bar(0);
     worker.postMessage({ t: "file", a }, [a.buffer]);
   } catch { set("idle"); say("Couldn't read that audio file."); }
@@ -513,17 +432,6 @@ document.addEventListener("fullscreenchange", () => { if (!document.fullscreenEl
 const box = el("input", { type: "checkbox", id: "laterbox", checked: store.get(KEY + ".later") === "1" });
 box.onchange = () => { store.set(KEY + ".later", box.checked ? "1" : "0"); buttons(); };
 $("rec").after(el("label", { id: "later", className: "opt" }, box, el("span", {}, "Record now, transcribe later", el("small", { textContent: "Saves battery during long sessions" }))));
-function opt(id, key, def, title, sub) {
-  const input = el("input", { type: "checkbox", id, checked: store.get(key) == null ? def : store.get(key) === "1" });
-  input.onchange = () => store.set(key, input.checked ? "1" : "0");
-  return { input, label: el("label", { className: "opt" }, input, el("span", {}, title, el("small", { textContent: sub }))) };
-}
-const noiseOpt = opt("noisebox", KEY + ".noise", true, "Cut background noise", "Turns down room noise. On when you start recording.");
-const farOpt = opt("farbox", KEY + ".far", false, "Boost distant voices", "Raises a quiet voice. On when you start recording.");
-$("later").after(noiseOpt.label, farOpt.label);
-window.roomNoise = () => noiseOpt.input.checked;
-window.roomFar = () => farOpt.input.checked;
-window.roomTag = () => noiseOpt.input.checked && farOpt.input.checked ? " · noise filter and distant boost" : noiseOpt.input.checked ? " · noise filter" : farOpt.input.checked ? " · distant boost" : "";
 const clipsEl = el("div"), clipsHead = el("h2", { textContent: "Saved recordings" });
 const clipsNote = el("small", { textContent: "Fast is the small model. Clearer is Whisper, which does better with a distant or noisy voice. The first time downloads about 75 MB. Leave the page open until it finishes." });
 clipsNote.style.display = "block";
@@ -556,7 +464,7 @@ window.beginRec = () => {
   if (!box.checked) { begin(); worker.postMessage({ t: "start" }); return; }
   cur = { id: Date.now(), len: 0, n: 0, text: false }; buf = []; bufLen = 0;
   navigator.storage?.persist?.().catch(() => {});
-  setTimeout(() => state === "rec" && cur && say("Recording for later… 0:00" + roomTag()));
+  setTimeout(() => state === "rec" && cur && say("Recording for later… 0:00"));
 };
 const clock = n => { const s = Math.floor(n / 16000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`; };
 function flush() {
@@ -575,7 +483,7 @@ window.route = a => {
   const b = new Uint8Array(a.length);
   for (let i = 0; i < a.length; i++) b[i] = enc[Math.max(0, Math.min(65535, Math.round(a[i] * 32767) + 32768))];
   buf.push(b); bufLen += b.length;
-  say("Recording for later… " + clock(cur.len + bufLen) + roomTag());
+  say("Recording for later… " + clock(cur.len + bufLen));
   if (bufLen >= 16000 * 5) flush();
 };
 window.stopLater = () => { if (!cur) return false; finishLater(); return true; };
@@ -811,7 +719,7 @@ buttons = function () {
   box.disabled = !idle;
   dimBtn.hidden = state !== "rec";
   if (state !== "rec") undim();
-  noiseOpt.input.disabled = farOpt.input.disabled = clearerBox.disabled = !idle;
+  clearerBox.disabled = !idle;
   if (!ready && (box.checked || !idle)) {
     $("rec").disabled = !(idle || state === "rec");
     $("rec").textContent = state === "rec" ? "■ Stop" : idle ? "● Record" : "Please wait…";
