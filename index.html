@@ -397,6 +397,7 @@ css.textContent = `
 .clip { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:8px; }
 .clip small { display:block; }
 .clip div { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+.clip audio { width:100%; margin-top:8px; display:block; }
 .clip button { flex:1; padding:8px; }`;
 document.head.append(css);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -433,7 +434,7 @@ const box = el("input", { type: "checkbox", id: "laterbox", checked: store.get(K
 box.onchange = () => { store.set(KEY + ".later", box.checked ? "1" : "0"); buttons(); };
 $("rec").after(el("label", { id: "later", className: "opt" }, box, el("span", {}, "Record now, transcribe later", el("small", { textContent: "Saves battery during long sessions" }))));
 const clipsEl = el("div"), clipsHead = el("h2", { textContent: "Saved recordings" });
-const clipsNote = el("small", { textContent: "Fast is the small model. Clearer is Whisper, which does better with a distant or noisy voice. The first time downloads about 75 MB. Leave the page open until it finishes." });
+const clipsNote = el("small", { textContent: "Play or save the audio here. Fast is the small model. Clearer is Whisper, which does better with a distant or noisy voice. The first time downloads about 75 MB." });
 clipsNote.style.display = "block";
 clipsNote.style.margin = "0 0 8px";
 const clipsWrap = el("section", { hidden: true }, clipsHead, clipsNote, clipsEl);
@@ -492,24 +493,102 @@ async function finishLater(full) {
   const p = full ? chain : flush();
   cur = null; buf = []; bufLen = 0;
   await p; await loadClips(); set("idle");
-  say(full ? "Storage is full or unavailable, so recording stopped. What was captured is saved below." : "Recording saved. Tap Clearer for a distant voice, or Fast for a quicker transcript.");
+  say(full ? "Storage is full or unavailable, so recording stopped. What was captured is saved below." : "Recording saved. You can play it or save the audio file below.");
 }
 
 async function loadClips() { try { clips = (await tx("readonly", c => c.getAll())).reverse(); } catch { clips = []; } drawClips(); }
+const audioFiles = new Map(), audioNodes = new Map();
+function wavName(c) {
+  const d = new Date(c.id), p = n => String(n).padStart(2, "0");
+  return `recording-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.wav`;
+}
+async function clipWav(c) {
+  const hit = audioFiles.get(c.id);
+  if (hit) return hit;
+  const parts = [];
+  let samples = 0;
+  for (let i = 1; i <= c.n; i++) {
+    const b = new Uint8Array(await tx("readonly", (s, p) => p.get([c.id, i])));
+    const pcm = new Int16Array(b.length);
+    for (let j = 0; j < b.length; j++) {
+      const x = Math.max(-1, Math.min(1, dec[b[j]]));
+      pcm[j] = x < 0 ? x * 0x8000 : x * 0x7fff;
+    }
+    parts.push(pcm);
+    samples += pcm.length;
+  }
+  const header = new ArrayBuffer(44), v = new DataView(header);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + samples * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, samples * 2, true);
+  const blob = new Blob([header, ...parts], { type: "audio/wav" });
+  const file = { blob, url: URL.createObjectURL(blob) };
+  audioFiles.set(c.id, file);
+  return file;
+}
+function dropAudio(id) {
+  const node = audioNodes.get(id);
+  if (node) { node.pause(); audioNodes.delete(id); }
+  const file = audioFiles.get(id);
+  if (file) { URL.revokeObjectURL(file.url); audioFiles.delete(id); }
+}
+async function shareAudio(blob, name) {
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  if (iphone && installed && navigator.canShare) {
+    const f = new File([blob], name, { type: "audio/wav" });
+    if (navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
 function drawClips() {
   clipsWrap.hidden = !clips.length; clipsEl.textContent = "";
   const idle = state === "idle";
   for (const c of clips) {
     const go = el("button", { textContent: c.text ? "Fast again" : "Fast", disabled: !idle || !ready, onclick: () => transcribe(c) });
     const clear = el("button", { textContent: "Clearer", disabled: !idle, onclick: () => transcribeClear(c) });
+    const play = el("button", { textContent: "Play", disabled: !idle });
+    const saveAudio = el("button", { textContent: "Save audio", disabled: !idle });
+    const audio = audioNodes.get(c.id) || el("audio", { controls: true, preload: "none" });
+    audioNodes.set(c.id, audio);
+    if (!audioFiles.has(c.id)) audio.hidden = true;
+    play.onclick = async () => {
+      play.disabled = true;
+      try {
+        say("Preparing the recording…");
+        const file = await clipWav(c);
+        if (audio.src !== file.url) audio.src = file.url;
+        audio.hidden = false;
+        await audio.play();
+        say("Playing.");
+      } catch (err) { if (err && err.name !== "AbortError") say("Couldn't play that recording: " + (err.message || err)); }
+      play.disabled = state !== "idle";
+    };
+    saveAudio.onclick = async () => {
+      saveAudio.disabled = true;
+      try {
+        say("Preparing the audio file…");
+        const file = await clipWav(c);
+        await shareAudio(file.blob, wavName(c));
+        say("Audio file saved.");
+      } catch (err) { if (err && err.name !== "AbortError") say("Couldn't save the audio: " + (err.message || err)); }
+      saveAudio.disabled = state !== "idle";
+    };
     const del = el("button", { textContent: "Delete", disabled: !idle, onclick: async () => {
       if (!confirm("Delete this recording? Any transcript stays in your notes.")) return;
+      dropAudio(c.id);
       await tx("readwrite", (s, p) => { s.delete(c.id); p.delete(range(c.id)); }); loadClips();
     } });
     clipsEl.append(el("div", { className: "clip" },
       new Date(c.id).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
       el("small", { textContent: clock(c.len) + (c.text ? " · transcribed" : " · not transcribed yet") }),
-      el("div", {}, go, clear, del)));
+      audio,
+      el("div", {}, play, saveAudio, go, clear, del)));
   }
 }
 
