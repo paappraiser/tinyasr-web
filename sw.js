@@ -1,12 +1,12 @@
 // Keeps the app available offline. Speech engine files are cached by the page itself.
-const SHELL = "voicenotes-shell-v2";
+const SHELL = "voicenotes-shell-v3";
 const FILES = ["./", "manifest.webmanifest", "icon.svg", "engine/icon-192.png", "engine/icon-512.png"];
 
 self.addEventListener("install", e => {
   self.skipWaiting();
   e.waitUntil(caches.open(SHELL).then(c => Promise.all(FILES.map(f => c.add(new Request(f, { cache: "reload" })).catch(() => {})))));
 });
-self.addEventListener("activate", e => e.waitUntil(caches.delete("voicenotes-shell-v1").then(() => self.clients.claim())));
+self.addEventListener("activate", e => e.waitUntil(caches.delete("voicenotes-shell-v1").then(() => caches.delete("voicenotes-shell-v2")).then(() => self.clients.claim())));
 
 self.addEventListener("fetch", e => {
   const r = e.request, u = new URL(r.url);

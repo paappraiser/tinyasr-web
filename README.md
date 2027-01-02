@@ -11,6 +11,7 @@ A simple English voice-to-text notes app. Your voice and notes stay on your devi
 - Copy with one tap, or save as a `.txt` file
 - Searchable list of past notes
 - Transcribe an existing audio file
+- Clearer transcript (Whisper) for saved recordings and audio files
 - Cut background noise, and an optional boost for a quiet voice across the room
 - Dim screen: blacks out the display while recording, double-tap to return
 - Record now, transcribe later: saves audio (about 58 MB per hour) for transcribing afterward

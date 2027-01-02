@@ -436,7 +436,9 @@ $("rec").onclick = () => failed ? boot() : state === "rec" ? stop() : state === 
 
 $("file").onchange = async () => {
   const f = $("file").files[0]; $("file").value = "";
-  if (!f || !ready || state !== "idle") return;
+  if (!f || state !== "idle") return;
+  if (window.wantClearer?.()) { window.whisperFile(f); return; }
+  if (!ready) return;
   set("wait"); say("Opening " + f.name + "…");
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -475,7 +477,7 @@ css.textContent = `
 #black span { color:#777; font-size:15px; transition:opacity 1s; pointer-events:none; }
 .clip { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:8px; }
 .clip small { display:block; }
-.clip div { display:flex; gap:8px; margin-top:8px; }
+.clip div { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
 .clip button { flex:1; padding:8px; }`;
 document.head.append(css);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -523,7 +525,10 @@ window.roomNoise = () => noiseOpt.input.checked;
 window.roomFar = () => farOpt.input.checked;
 window.roomTag = () => noiseOpt.input.checked && farOpt.input.checked ? " · noise filter and distant boost" : noiseOpt.input.checked ? " · noise filter" : farOpt.input.checked ? " · distant boost" : "";
 const clipsEl = el("div"), clipsHead = el("h2", { textContent: "Saved recordings" });
-const clipsWrap = el("section", { hidden: true }, clipsHead, clipsEl);
+const clipsNote = el("small", { textContent: "Fast is the small model. Clearer is Whisper, which does better with a distant or noisy voice. The first time downloads about 75 MB. Leave the page open until it finishes." });
+clipsNote.style.display = "block";
+clipsNote.style.margin = "0 0 8px";
+const clipsWrap = el("section", { hidden: true }, clipsHead, clipsNote, clipsEl);
 document.querySelector("h2").before(clipsWrap);
 
 let idb;
@@ -579,7 +584,7 @@ async function finishLater(full) {
   const p = full ? chain : flush();
   cur = null; buf = []; bufLen = 0;
   await p; await loadClips(); set("idle");
-  say(full ? "Storage is full or unavailable, so recording stopped. What was captured is saved below." : "Recording saved. Tap Transcribe below whenever you're ready.");
+  say(full ? "Storage is full or unavailable, so recording stopped. What was captured is saved below." : "Recording saved. Tap Clearer for a distant voice, or Fast for a quicker transcript.");
 }
 
 async function loadClips() { try { clips = (await tx("readonly", c => c.getAll())).reverse(); } catch { clips = []; } drawClips(); }
@@ -587,7 +592,8 @@ function drawClips() {
   clipsWrap.hidden = !clips.length; clipsEl.textContent = "";
   const idle = state === "idle";
   for (const c of clips) {
-    const go = el("button", { textContent: c.text ? "Transcribe again" : "Transcribe", disabled: !idle || !ready, onclick: () => transcribe(c) });
+    const go = el("button", { textContent: c.text ? "Fast again" : "Fast", disabled: !idle || !ready, onclick: () => transcribe(c) });
+    const clear = el("button", { textContent: "Clearer", disabled: !idle, onclick: () => transcribeClear(c) });
     const del = el("button", { textContent: "Delete", disabled: !idle, onclick: async () => {
       if (!confirm("Delete this recording? Any transcript stays in your notes.")) return;
       await tx("readwrite", (s, p) => { s.delete(c.id); p.delete(range(c.id)); }); loadClips();
@@ -595,7 +601,7 @@ function drawClips() {
     clipsEl.append(el("div", { className: "clip" },
       new Date(c.id).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
       el("small", { textContent: clock(c.len) + (c.text ? " · transcribed" : " · not transcribed yet") }),
-      el("div", {}, go, del)));
+      el("div", {}, go, clear, del)));
   }
 }
 
@@ -641,6 +647,162 @@ function onSeg({ data: m }) {
   else onEngine({ data: m });
 }
 
+// ---------- clearer model (Whisper) ----------
+const WHISPER_SRC = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
+const WHISPER_WORKER = `import { pipeline, env } from "${"https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1"}";
+env.allowLocalModels = false;
+env.backends.onnx.wasm.numThreads = 1;
+let pipe = null;
+const files = {};
+self.onmessage = async (e) => {
+  try {
+    if (e.data.t === "init") {
+      if (!pipe) {
+        pipe = await pipeline("automatic-speech-recognition", "Xenova/whisper-base.en", {
+          dtype: "q8",
+          device: "wasm",
+          progress_callback: (p) => {
+            if (!p || !p.file || !String(p.file).includes(".onnx")) return;
+            if (p.status === "done") files[p.file] = 1;
+            else if (p.total) files[p.file] = Math.min(1, p.loaded / p.total);
+            else return;
+            const vals = Object.values(files);
+            self.postMessage({ t: "load", pct: vals.reduce((a, b) => a + b, 0) / vals.length });
+          }
+        });
+      }
+      self.postMessage({ t: "ready" });
+    } else if (e.data.t === "audio") {
+      const out = await pipe(e.data.a, { return_timestamps: false });
+      self.postMessage({ t: "text", text: (out && out.text) || "" });
+    }
+  } catch (err) {
+    self.postMessage({ t: "err", msg: String(err && err.message || err) });
+  }
+};
+`;
+let whisperWorker = null, whisperInit = null;
+function ensureWhisper() {
+  if (whisperInit) return whisperInit;
+  const url = URL.createObjectURL(new Blob([WHISPER_WORKER], { type: "text/javascript" }));
+  whisperWorker = new Worker(url, { type: "module" });
+  whisperInit = new Promise((ok, no) => {
+    const timer = setTimeout(() => no(new Error("the clearer model took too long to download")), 15 * 60 * 1000);
+    const on = (e) => {
+      const m = e.data || {};
+      if (m.t === "load") { bar(m.pct); say(`Downloading the clearer model… ${Math.round((m.pct || 0) * 100)}%`); }
+      else if (m.t === "ready") { clearTimeout(timer); whisperWorker.removeEventListener("message", on); ok(); }
+      else if (m.t === "err") { clearTimeout(timer); whisperWorker.removeEventListener("message", on); no(new Error(m.msg)); }
+    };
+    whisperWorker.addEventListener("message", on);
+    whisperWorker.onerror = (e) => { clearTimeout(timer); no(new Error(e.message || "the clearer model failed to load")); };
+    whisperWorker.postMessage({ t: "init" });
+  }).catch((err) => { try { whisperWorker?.terminate(); } catch {} whisperWorker = null; whisperInit = null; throw err; });
+  return whisperInit;
+}
+function whisperChunk(a) {
+  return new Promise((ok, no) => {
+    const timer = setTimeout(() => { whisperWorker.removeEventListener("message", on); no(new Error("this piece took too long")); }, 6 * 60 * 1000);
+    const on = (e) => {
+      const m = e.data || {};
+      if (m.t !== "text" && m.t !== "err") return;
+      clearTimeout(timer);
+      whisperWorker.removeEventListener("message", on);
+      if (m.t === "text") ok(m.text || ""); else no(new Error(m.msg));
+    };
+    whisperWorker.addEventListener("message", on);
+    whisperWorker.postMessage({ t: "audio", a }, [a.buffer]);
+  });
+}
+function loud(a) {
+  let e = 0, n = 0;
+  for (let i = 0; i < a.length; i += 16) { e += a[i] * a[i]; n++; }
+  return Math.sqrt(e / Math.max(n, 1)) > 0.004;
+}
+function addPiece(text) {
+  const piece = String(text || "").replace(/\s+/g, " ").trim();
+  if (piece.length < 2) return;
+  ta.value = ta.value.trim() ? ta.value.replace(/\s+$/, "") + " " + piece : piece;
+  ta.scrollTop = ta.scrollHeight;
+  persist();
+}
+async function runWhisperPcm(pcm, total) {
+  set("wait"); bar(0); say("Starting the clearer model…");
+  try {
+    await ensureWhisper();
+    let i = 0;
+    while (i < pcm.length) {
+      const end = Math.min(pcm.length, i + 16000 * 30);
+      let n = end - i;
+      const slice = pcm.subarray(i, end);
+      if (end < pcm.length && slice.length > 16000 * 20) n = quietCut(slice);
+      const chunk = pcm.slice(i, i + n);
+      i += chunk.length;
+      bar(Math.min(1, i / total));
+      say(`Transcribing with Whisper… ${Math.round(Math.min(1, i / total) * 100)}%`);
+      if (loud(chunk)) addPiece(await whisperChunk(chunk));
+    }
+    say(ta.value.trim() ? "Done. The clearer transcript is saved in your notes." : "Done, but no speech was found.");
+  } catch (err) {
+    say("Clearer model stopped: " + (err && err.message || err) + ". Anything already written is saved.");
+  }
+  bar(null); set("idle");
+}
+async function transcribeClear(c) {
+  if (state !== "idle") return;
+  if (ta.value.trim()) pick(null);
+  set("wait"); bar(0); say("Starting the clearer model…");
+  const mark = async () => { if (!ta.value.trim()) return; c.text = true; await tx("readwrite", s => s.put(c)).catch(() => {}); };
+  try {
+    await ensureWhisper();
+    let carry = new Float32Array(0), doneN = 0;
+    const emit = async (chunk) => {
+      doneN += chunk.length;
+      const v = Math.min(1, doneN / Math.max(c.len, 1));
+      bar(v); say(`Transcribing with Whisper… ${Math.round(v * 100)}%`);
+      if (loud(chunk)) addPiece(await whisperChunk(chunk));
+    };
+    for (let i = 1; i <= c.n; i++) {
+      const b = new Uint8Array(await tx("readonly", (s, p) => p.get([c.id, i])));
+      const all = new Float32Array(carry.length + b.length); all.set(carry);
+      for (let j = 0; j < b.length; j++) all[carry.length + j] = dec[b[j]];
+      carry = all;
+      while (carry.length >= 16000 * 30) {
+        const k = quietCut(carry.subarray(0, 16000 * 30));
+        const chunk = carry.slice(0, k);
+        carry = carry.slice(k);
+        await emit(chunk);
+      }
+    }
+    if (carry.length) await emit(carry);
+    await mark();
+    say(ta.value.trim() ? "Done. The clearer transcript is saved in your notes." : "Done, but no speech was found.");
+  } catch (err) {
+    await mark();
+    say("Clearer model stopped: " + (err && err.message || err) + ". Anything already written is saved.");
+  }
+  bar(null); set("idle");
+}
+window.whisperFile = async (f) => {
+  set("wait"); say("Opening " + f.name + "…");
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await ctx.decodeAudioData(await f.arrayBuffer()).finally(() => ctx.close());
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * 16000)), 16000);
+    const src = off.createBufferSource();
+    src.buffer = buf; src.connect(off.destination); src.start();
+    const pcm = (await off.startRendering()).getChannelData(0).slice();
+    await runWhisperPcm(pcm, pcm.length);
+  } catch (err) {
+    bar(null); set("idle");
+    say("Couldn't use the clearer model: " + (err && err.message || err));
+  }
+};
+const clearerBox = el("input", { type: "checkbox", id: "clearerbox", checked: store.get(KEY + ".clearer") === "1" });
+clearerBox.onchange = () => store.set(KEY + ".clearer", clearerBox.checked ? "1" : "0");
+window.wantClearer = () => clearerBox.checked;
+$("pick").parentElement.after(el("label", { className: "opt" }, clearerBox, el("span", {}, "Use the clearer model for audio files", el("small", { textContent: "Whisper, better on a distant voice. First time downloads about 75 MB." }))));
+
 // ---------- hooks ----------
 const baseButtons = buttons;
 buttons = function () {
@@ -649,7 +811,7 @@ buttons = function () {
   box.disabled = !idle;
   dimBtn.hidden = state !== "rec";
   if (state !== "rec") undim();
-  noiseOpt.input.disabled = farOpt.input.disabled = !idle;
+  noiseOpt.input.disabled = farOpt.input.disabled = clearerBox.disabled = !idle;
   if (!ready && (box.checked || !idle)) {
     $("rec").disabled = !(idle || state === "rec");
     $("rec").textContent = state === "rec" ? "■ Stop" : idle ? "● Record" : "Please wait…";
